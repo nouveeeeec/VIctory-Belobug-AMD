@@ -1181,18 +1181,38 @@ mod host {
 
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
-            if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
-                return None;
+            let empty = self.empty_until[slot].is_some_and(|until| Instant::now() < until);
+            let mut pad = if !empty {
+                let mut state = XINPUT_STATE::default();
+                // SAFETY: room for the state.
+                if unsafe { XInputGetState(slot as u32, &mut state) } == 0 {
+                    self.empty_until[slot] = None;
+                    Some(convert(&state.Gamepad))
+                } else {
+                    self.empty_until[slot] = Some(Instant::now() + EMPTY_SLOT_RECHECK);
+                    None
+                }
+            } else {
+                None
+            };
+            // A DualSense is a HID device, not an XInput one; it plays slot 0
+            // when no XInput pad answers there.
+            if pad.is_none()
+                && slot == 0
+                && let Some(ds) = super::super::dualsense::latest()
+            {
+                pad = Some(PadState {
+                    buttons: ds.buttons,
+                    left_trigger: ds.left_trigger,
+                    right_trigger: ds.right_trigger,
+                    left_x: ds.left_x,
+                    left_y: ds.left_y,
+                    right_x: ds.right_x,
+                    right_y: ds.right_y,
+                });
             }
-            let mut state = XINPUT_STATE::default();
-            // SAFETY: room for the state.
-            if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
-                self.empty_until[slot] = Some(Instant::now() + EMPTY_SLOT_RECHECK);
-                return None;
-            }
-            self.empty_until[slot] = None;
             #[allow(unused_mut)]
-            let mut pad = convert(&state.Gamepad);
+            let mut pad = pad?;
             // The scripted keys (`VICTORY_KEYS`) also press the first
             // pad's buttons, by the stand-in pad's table: with a real pad
             // connected the stand-in is not there, and a title that listens
